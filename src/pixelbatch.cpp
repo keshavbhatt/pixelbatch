@@ -1,3 +1,7 @@
+#include <QFileInfo>
+#include <QImageReader>
+#include <QProcess>
+#include <QMessageBox>
 #include "pixelbatch.h"
 #include "about.h"
 #include "constants.h"
@@ -151,6 +155,57 @@ void PixelBatch::setupStatusBar() {
   connect(m_statusBarAddButton, &QPushButton::clicked, this,
           &PixelBatch::addImages);
   layout->addWidget(m_statusBarAddButton);
+  if (!qEnvironmentVariableIsEmpty("PIXELBATCH_IMAGE_GENERATOR")) {
+    auto *action = new QPushButton(tr("Generate…"), this);
+    layout->addWidget(action);
+    auto *process = new QProcess(this);
+    process->setStandardErrorFile(QProcess::nullDevice());
+    connect(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+      if (error == QProcess::FailedToStart)
+        QMessageBox::warning(this, tr("Generate Image"), tr("Could not start the image generator."));
+    });
+    connect(process, &QProcess::finished, this, [this, process](int code, QProcess::ExitStatus status) {
+      const QString path = QString::fromUtf8(process->readAllStandardOutput()).trimmed();
+      if (code != 0 || status != QProcess::NormalExit) {
+        QMessageBox::warning(this, tr("Generate Image"), tr("Image generation failed."));
+        return;
+      }
+      if (path.isEmpty())
+        return; // User cancelled.
+      const QFileInfo file(path);
+      QImageReader reader(path);
+      const QSize size = reader.size();
+      if (!file.isAbsolute() || file.absolutePath() != process->workingDirectory()
+          || !file.isFile() || file.isSymLink()
+          || !QStringList{QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+                  QStringLiteral("webp")}.contains(file.suffix().toLower())
+          || !reader.canRead() || size.isEmpty() || qint64(size.width()) * size.height() > 24000000) {
+        QMessageBox::warning(this, tr("Generate Image"), tr("Expected a readable image up to 24 MP beside the generator script."));
+        return;
+      }
+      if (m_statusBarAddButton->isEnabled())
+        addFileFromCommandLine(path);
+      else
+        QMessageBox::warning(this, tr("Generate Image"), tr("Processing started. Add the saved image when it finishes."));
+    });
+    connect(action, &QPushButton::clicked, this, [this, process]() {
+      if (process->state() != QProcess::NotRunning)
+        return;
+      const QFileInfo script(qEnvironmentVariable("PIXELBATCH_IMAGE_GENERATOR"));
+      if (!script.isAbsolute() || !script.isFile()) {
+        QMessageBox::warning(this, tr("Generate Image"), tr("Configure an absolute path to a Python generator."));
+        return;
+      }
+      process->setWorkingDirectory(script.absolutePath());
+      #ifdef Q_OS_WIN
+      const QString python = QStringLiteral("python");
+      #else
+      const QString python = QStringLiteral("python3");
+      #endif
+      process->start(python, {QStringLiteral("-I"), QStringLiteral("-X"),
+                  QStringLiteral("utf8"), script.absoluteFilePath()});
+    });
+  }
 
   m_statusBarPermanentWidget->setLayout(layout);
   statusBar()->addPermanentWidget(m_statusBarPermanentWidget);
